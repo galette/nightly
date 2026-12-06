@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+#
+# Publishes one nightly: bin/publish <directory>
+#
+# The directory is an artifact left by a build job: one .tar.bz2 and a
+# nightly.env naming the release it goes to, the repository it was built from
+# and the commit it was built at.
+#
+# Each project has one release here, created on first use against main and
+# never moved again: its tag stays where it was created, its archive and its
+# notes are replaced. Being a prerelease it never becomes releases/latest.
+
+set -euo pipefail
+
+dir=${1:?usage: bin/publish <directory>}
+repo=${GITHUB_REPOSITORY:?}
+env="${dir%/}/nightly.env"
+
+read_value() {
+    sed -n "s/^$1=//p" "$env" | head -n 1
+}
+
+release=$(read_value release)
+source=$(read_value source)
+sha=$(read_value sha)
+
+# Read from an artifact, so checked before reaching a command line.
+if ! [[ "$release" =~ ^(galette|plugin-[a-z0-9-]+)$ ]] \
+   || ! [[ "$source" =~ ^galette(-plugins)?/[A-Za-z0-9._-]+$ ]] \
+   || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::${env} is not a valid hand-over: release='${release}' source='${source}' sha='${sha}'"
+    exit 1
+fi
+
+shopt -s nullglob
+archives=("${dir%/}"/*.tar.bz2)
+if [ "${#archives[@]}" -ne 1 ]; then
+    echo "::error::expected exactly one archive for ${release}, found ${#archives[@]}"
+    exit 1
+fi
+archive=${archives[0]}
+name=$(basename "$archive")
+
+echo "Publishing ${name} from ${source}@${sha} on the ${release} release"
+
+# The "Commit:" line is what bin/discover reads to skip a project whose develop
+# has not moved: keep it alone on its line, with the full SHA.
+notes=$(printf 'Automatic build of the `develop` branch of [%s](https://github.com/%s), rebuilt every night it changes. Not meant for production use.\n\nCommit: %s\nBuilt: %s UTC\n\nSource: https://github.com/%s/commit/%s' \
+    "$source" "$source" "$sha" "$(date -u '+%Y-%m-%d %H:%M')" "$source" "$sha")
+
+if [ "$release" = "galette" ]; then
+    notes=$(printf '%s\n\n[Changelog](https://github.com/%s/blob/%s/galette/docs/CHANGES)' "$notes" "$source" "$sha")
+fi
+
+# What the nightly carries over the last stable release of its project. The
+# project's own rolling prerelease, while it still has one, is excluded.
+previous=$(gh release list --repo "$source" --exclude-pre-releases --exclude-drafts --limit 1 \
+    --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
+if [ -n "$previous" ]; then
+    notes=$(printf '%s\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s' "$notes" "$source" "$previous" "$sha")
+fi
+
+notes=$(printf '%s\n\nVerify the download with `gh attestation verify %s --repo %s`.' "$notes" "$name" "$repo")
+
+if ! gh release view "$release" --repo "$repo" >/dev/null 2>&1; then
+    gh release create "$release" \
+        --repo "$repo" \
+        --target main \
+        --prerelease \
+        --title "${source#*/} nightly" \
+        --notes "$notes"
+fi
+
+# Checked on the release rather than left to fail on the upload: the API
+# answers a bare "Cannot upload assets to an immutable release".
+if [ "$(gh api "repos/${repo}/releases/tags/${release}" --jq '.immutable // false')" = "true" ]; then
+    echo "::error::the ${release} release is immutable, its archive cannot be replaced. ${repo} must stay out of the immutable releases policy: take it out, then delete the ${release} release and its tag before re-running. Deleting an immutable release burns its tag name for good."
+    exit 1
+fi
+
+gh release upload "$release" "$archive" --clobber --repo "$repo"
+
+# One archive per release: one left over from a renamed archive would be
+# served beside the new one, built from an old commit.
+gh api "repos/${repo}/releases/tags/${release}" \
+    | jq -r --arg name "$name" '.assets[] | select(.name != $name) | .name' \
+    | while read -r stale; do
+        echo "Removing ${stale}, which is not tonight's archive"
+        gh release delete-asset "$release" "$stale" --repo "$repo" --yes
+    done
+
+gh release edit "$release" --repo "$repo" --notes "$notes"

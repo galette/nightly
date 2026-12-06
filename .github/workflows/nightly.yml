@@ -1,0 +1,307 @@
+name: Nightly
+
+# Builds the `develop` branch of Galette and of every active plugin, and
+# publishes each archive on a release of this repository. The projects
+# themselves carry no rolling release any more, so they can keep immutable
+# releases on; this repository is the one place where releases are rewritten
+# every night, and it must stay out of the immutable releases policy.
+#
+# Sources are all public: they are read without any token but this
+# repository's own, whose write access only ever reaches this repository.
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild every project, even those whose develop has not moved since the last nightly'
+        type: boolean
+        default: false
+
+concurrency:
+  group: "nightly"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Decides what to build: a project whose develop is still at the commit its
+  # release was built from is skipped, so a quiet night publishes nothing and
+  # notifies nobody.
+  discover:
+    runs-on: ubuntu-latest
+    if: github.repository == 'galette/nightly'
+    permissions:
+      contents: read
+    outputs:
+      core: ${{ steps.discover.outputs.core }}
+      plugins: ${{ steps.discover.outputs.plugins }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Discover
+        id: discover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+          # Comma separated plugin slugs (oauth2, maps, ...). While plugins are
+          # moved here one at a time, it keeps a plugin from having a nightly in
+          # two places at once. Empty means every active plugin.
+          ONLY: ${{ vars.NIGHTLY_PLUGINS }}
+        run: bin/discover
+
+  core:
+    needs: discover
+    if: needs.discover.outputs.core == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      # bin/release -n resolves the local develop branch, so it has to exist.
+      - name: Checkout galette/galette
+        uses: actions/checkout@v7
+        with:
+          repository: galette/galette
+          ref: develop
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: none
+
+      - name: Show versions
+        run: |
+          php --version
+          composer --version
+          echo "node $(node --version)"
+          echo "npm $(npm --version)"
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
+
+      # bin/release runs composer inside dist/src, but the cache directory is
+      # global, so this is still the right thing to warm.
+      - name: Cache Composer dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: "${{ runner.os }}-composer-nightly-${{ hashFiles('composer.lock') }}"
+          restore-keys: |
+            ${{ runner.os }}-composer-nightly-
+            ${{ runner.os }}-composer-
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: "${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}"
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      # Deliberately not actions/setup-python: it puts another interpreter first
+      # on PATH, and bin/release would then run without these two modules.
+      #
+      # Pinned because this job publishes and attests an archive: npm and
+      # composer are held by their lockfiles, and these two were the only inputs
+      # of the build left floating. Bump them by hand.
+      - name: Python dependencies for bin/release
+        run: python3 -m pip install --user --quiet --disable-pip-version-check 'GitPython==3.1.61' 'termcolor==3.3.0'
+
+      # MO files are not versioned: bin/release compiles them with msgfmt.
+      - name: Gettext tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext
+
+      # -l -d <dir> is what keeps the build off ssh.galette.eu: in local mode the
+      # "does this release already exist?" check reads that directory and the
+      # upload becomes a copy into it. Nightly mode also forces --force,
+      # --assume-yes and no signing, so there is no prompt and no GPG key.
+      - name: Build the archive
+        id: build
+        env:
+          OUTDIR: ${{ runner.temp }}/nightly
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTDIR"
+          python3 bin/release -V -n -l -d "$OUTDIR"
+
+          # bin/release ignores the exit code of every subprocess it runs, so a
+          # failed composer install yields an archive without vendor/ and a happy
+          # exit status. The archive is the only thing worth believing.
+          mapfile -t archives < <(find "$OUTDIR" -maxdepth 1 -type f -name '*.tar.bz2')
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one archive in ${OUTDIR}, found ${#archives[@]}"
+            exit 1
+          fi
+          archive="${archives[0]}"
+          name=$(basename "$archive")
+          prefix="${name%.tar.bz2}"
+          entries=$(tar -tjf "$archive")
+
+          # galette/vendor, not vendor: composer.json sets vendor-dir to
+          # galette/vendor/, where the plugins keep theirs at the root.
+          if ! grep -qx "${prefix}/galette/vendor/autoload.php" <<< "$entries"; then
+            echo "::error::composer install failed: no ${prefix}/galette/vendor/autoload.php in ${name}"
+            exit 1
+          fi
+          # Fomantic and gulp produce this one, and bin/release keeps it where it
+          # deletes the unminified siblings. Without it the archive would ship a
+          # Galette with no interface.
+          if ! grep -qx "${prefix}/galette/webroot/themes/default/ui/semantic.min.css" <<< "$entries"; then
+            echo "::error::the assets were not built: no semantic.min.css in ${name}"
+            exit 1
+          fi
+          # MO files are not versioned, bin/release builds them. Without them
+          # the archive would ship a Galette in English only.
+          if ! grep -qx "${prefix}/galette/lang/fr_FR.utf8/LC_MESSAGES/galette.mo" <<< "$entries"; then
+            echo "::error::translations were not compiled: no fr_FR.utf8 galette.mo in ${name}"
+            exit 1
+          fi
+          # bin/release seds GALETTE_NIGHTLY to the commit and date it built. If
+          # it still reads false, the archive announces itself as a release.
+          if tar -xjOf "$archive" "${prefix}/galette/includes/sys_config/versions.inc.php" \
+             | grep -q "GALETTE_NIGHTLY', false"; then
+            echo "::error::${name} still declares GALETTE_NIGHTLY as false, it would pass for a release"
+            exit 1
+          fi
+
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "archive-name=$name" >> "$GITHUB_OUTPUT"
+          ls -lh "$archive"
+
+      # Ties the archive to this repository, this workflow and the commit that
+      # built it, without a private key living anywhere. Verify a download with
+      # `gh attestation verify <archive> --repo galette/nightly`.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ steps.build.outputs.archive }}
+
+      # The release, the source and the commit actually built travel with the
+      # archive: develop may have moved since discover looked at it.
+      - name: Hand the archive over
+        env:
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+          RELEASE: galette
+          SOURCE: galette/galette
+          OUT: ${{ runner.temp }}/handover
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          cp "$ARCHIVE" "$OUT/"
+          printf 'release=%s\nsource=%s\nsha=%s\n' "$RELEASE" "$SOURCE" "$(git rev-parse HEAD)" > "$OUT/nightly.env"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-galette
+          path: ${{ runner.temp }}/handover
+          if-no-files-found: error
+          retention-days: 3
+
+  plugins:
+    needs: discover
+    if: needs.discover.outputs.plugins != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.discover.outputs.plugins) }}
+
+    steps:
+      # At the root of the workspace: a composite action's steps run there, and
+      # bin/release -n resolves the local develop branch, so it has to exist.
+      - name: Checkout galette-plugins/${{ matrix.plugin.repo }}
+        uses: actions/checkout@v7
+        with:
+          repository: galette-plugins/${{ matrix.plugin.repo }}
+          ref: develop
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Builds and attests, publishes nothing: the attestation names this
+      # repository, whose workflow built the archive.
+      - name: Build
+        id: build
+        uses: galette/.github/actions/release-plugin@main
+        with:
+          build-only: 'true'
+
+      # The release, the source and the commit actually built travel with the
+      # archive: develop may have moved since discover looked at it.
+      - name: Hand the archive over
+        env:
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+          RELEASE: plugin-${{ matrix.plugin.slug }}
+          SOURCE: galette-plugins/${{ matrix.plugin.repo }}
+          OUT: ${{ runner.temp }}/handover
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          cp "$ARCHIVE" "$OUT/"
+          printf 'release=%s\nsource=%s\nsha=%s\n' "$RELEASE" "$SOURCE" "$(git rev-parse HEAD)" > "$OUT/nightly.env"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-plugin-${{ matrix.plugin.slug }}
+          path: ${{ runner.temp }}/handover
+          if-no-files-found: error
+          retention-days: 3
+
+  # The only job allowed to write, and the only one that runs nothing it
+  # downloaded: it publishes the archives the build jobs left as artifacts.
+  # Runs even when some builds failed, so one broken plugin does not hold the
+  # others back; the run stays red all the same.
+  publish:
+    needs: [discover, core, plugins]
+    if: >-
+      !cancelled() && needs.discover.result == 'success'
+      && (needs.core.result != 'skipped' || needs.plugins.result != 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nightly-*
+          path: ${{ runner.temp }}/nightly
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INCOMING: ${{ runner.temp }}/nightly
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          status=0
+          for dir in "$INCOMING"/nightly-*/; do
+            bin/publish "$dir" || status=1
+          done
+          exit "$status"

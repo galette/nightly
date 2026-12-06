@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+#
+# Decides what tonight's run builds, and writes it to $GITHUB_OUTPUT:
+#
+#   core=true|false
+#   plugins=[{"repo":"plugin-oauth2","slug":"oauth2"}, ...]
+#
+# The plugins are every public, non-archived plugin-* repository of
+# galette-plugins: archiving a plugin drops its nightly, creating one adds it,
+# and nothing here has to be edited for either.
+#
+# A project is skipped when its release here already carries an archive built
+# from the commit develop is at. FORCE=true builds everything regardless.
+# ONLY, a comma separated list of plugin slugs, restricts the plugins.
+
+set -euo pipefail
+
+repo=${GITHUB_REPOSITORY:?}
+force=${FORCE:-false}
+only=${ONLY:-}
+out=${GITHUB_OUTPUT:-/dev/stdout}
+
+# Succeeds when <release> has to be (re)built from the develop branch of
+# <source>. Fails, with a warning, when <source> has no develop branch.
+needs_build() {
+    local release=$1 source=$2 head built assets info
+
+    if ! head=$(gh api "repos/${source}/commits/develop" --jq '.sha' 2>/dev/null); then
+        echo "::warning::${source} has no develop branch, or could not be read: no nightly for it tonight"
+        return 1
+    fi
+    if [ "$force" = "true" ]; then
+        echo "${release}: forced, ${source} at ${head}"
+        return 0
+    fi
+
+    # No release yet, or the API failed: building costs a few minutes,
+    # skipping wrongly costs a night.
+    if ! info=$(gh api "repos/${repo}/releases/tags/${release}" \
+            --jq '[(.body // "" | [match("(?m)^Commit: ([0-9a-f]{40})").captures[0].string] | first // ""), (.assets | length | tostring)] | join("|")' 2>/dev/null); then
+        echo "${release}: no release yet, ${source} at ${head}"
+        return 0
+    fi
+    IFS="|" read -r built assets <<< "$info"
+
+    # The notes are written once the archive is uploaded, but a release that
+    # was just created carries them too: the asset count is what says the
+    # last run went through.
+    if [ "$built" = "$head" ] && [ "${assets:-0}" -gt 0 ]; then
+        echo "${release}: up to date with ${source} at ${head}, skipped"
+        return 1
+    fi
+    echo "${release}: ${built:-nothing} -> ${head}"
+    return 0
+}
+
+if needs_build galette galette/galette; then
+    echo "core=true" >> "$out"
+else
+    echo "core=false" >> "$out"
+fi
+
+mapfile -t repos < <(gh repo list galette-plugins --source --no-archived --visibility public --limit 500 \
+    --json name --jq '.[].name | select(startswith("plugin-"))' | sort)
+
+declare -A wanted=()
+if [ -n "$only" ]; then
+    IFS=',' read -r -a slugs <<< "$only"
+    for slug in "${slugs[@]}"; do
+        slug=${slug//[[:space:]]/}
+        slug=${slug#plugin-}
+        [ -n "$slug" ] && wanted[$slug]=1
+    done
+    for slug in "${!wanted[@]}"; do
+        if ! printf '%s\n' "${repos[@]}" | grep -qx "plugin-${slug}"; then
+            echo "::warning::NIGHTLY_PLUGINS names ${slug}, which is no active plugin of galette-plugins"
+        fi
+    done
+fi
+
+matrix='[]'
+for name in "${repos[@]}"; do
+    slug=${name#plugin-}
+    if [ -n "$only" ] && [ -z "${wanted[$slug]:-}" ]; then
+        continue
+    fi
+    if needs_build "plugin-${slug}" "galette-plugins/${name}"; then
+        matrix=$(jq -c --arg repo "$name" --arg slug "$slug" '. + [{repo: $repo, slug: $slug}]' <<< "$matrix")
+    fi
+done
+
+echo "plugins=${matrix}" >> "$out"
