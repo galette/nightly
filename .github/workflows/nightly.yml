@@ -299,9 +299,16 @@ jobs:
           INCOMING: ${{ runner.temp }}/nightly
         run: |
           set -euo pipefail
-          shopt -s nullglob
+          # download-artifact extracts one artifact straight into the path,
+          # but several each into its own folder: find the hand-overs rather
+          # than expect either layout.
+          mapfile -t dirs < <(find "$INCOMING" -name nightly.env -printf '%h\n' | sort)
+          if [ "${#dirs[@]}" -eq 0 ]; then
+            echo "::error::no archive to publish was handed over"
+            exit 1
+          fi
           status=0
-          for dir in "$INCOMING"/nightly-*/; do
+          for dir in "${dirs[@]}"; do
             bin/publish "$dir" || status=1
           done
           exit "$status"
