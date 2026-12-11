@@ -2,7 +2,8 @@
 
 Every night, the `develop` branch of [Galette](https://github.com/galette/galette) and of
 every active plugin of [galette-plugins](https://github.com/galette-plugins) is built and
-published here, one release per project:
+published here, one release per project. They are all listed on
+**https://galette.github.io/nightly/**.
 
 | Release | Archive |
 |---------|---------|
@@ -45,6 +46,8 @@ gh attestation verify galette-dev.tar.bz2 --repo galette/nightly
    in `build-only` mode. Both attest the archive.
 3. `bin/publish` replaces the archive and the notes of the project's release. Releases are
    prereleases created against `main`; their tags never move.
+4. `bin/page` writes the page listing them from the releases, and deploys it on GitHub
+   Pages. It runs every night, built or not, so the ages it shows stay right.
 
 Run the workflow by hand with `force` to rebuild everything, whether it changed or not.
 
