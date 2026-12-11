@@ -312,3 +312,38 @@ jobs:
             bin/publish "$dir" || status=1
           done
           exit "$status"
+
+  # The page listing the nightlies, on GitHub Pages. Regenerated every run,
+  # quiet nights included, so the ages it gives stay right; it reads the
+  # releases only, and writes nothing but the Pages deployment.
+  page:
+    needs: [discover, publish]
+    if: ${{ !cancelled() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Write the page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/page "${{ runner.temp }}/site"
+
+      - name: Upload the page
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy
+        id: deploy
+        uses: actions/deploy-pages@v5
