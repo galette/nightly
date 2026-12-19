@@ -5,20 +5,17 @@
 # One static index.html, built from the releases of this repository: the
 # browser never calls the GitHub API. Downloads go through galette.eu, which
 # redirects here, so they are counted there as before.
+#
+# The look is the presentation layout of galette/theme-ghpages, loaded from its
+# site, on the same domain: the page follows the theme with nothing to copy. The
+# markup has to keep to the classes of its _includes/landing.html.
 
 set -euo pipefail
 
 out=${1:?usage: bin/page <directory>}
 repo=${GITHUB_REPOSITORY:-galette/nightly}
 
-mkdir -p "$out/fonts"
-
-# The fonts of galette.eu, copied beside the page: galette.eu does not serve
-# them to another origin. Without them the page falls back to Arial.
-for font in ptsans-regular-webfont.woff2 ptsans-bold-webfont.woff2; do
-    curl -fsSL -o "${out%/}/fonts/${font}" "https://galette.eu/site/assets/fonts/${font}" \
-        || echo "::warning::could not fetch ${font}, the page falls back to Arial"
-done
+mkdir -p "$out"
 
 # One entry per release with an archive: what bin/publish wrote in its notes
 # is read back, so the page never disagrees with the release.
@@ -51,7 +48,8 @@ jq -rn \
     --argjson entries "$entries" \
     --argjson described "$described" \
     --arg repo "$repo" \
-    --arg now "$now" '
+    --arg now "$now" \
+    --arg theme "https://galette.github.io/theme-ghpages/assets" '
 def size: if . >= 1048576 then "\((. / 104857.6 | floor) / 10) MiB" else "\((. / 102.4 | floor) / 10) KiB" end;
 def ago($now): (($now | fromdateiso8601) - (. | fromdateiso8601)) / 86400 | floor
     | if . <= 0 then "today" elif . == 1 then "yesterday" else "\(.) days ago" end;
@@ -59,7 +57,20 @@ def download: if .tag == "galette"
     then "https://galette.eu/download/\(.asset)"
     else "https://galette.eu/download/plugins/\(.asset)" end;
 def title: if .tag == "galette" then "Galette"
-    else .source | sub("^[^/]+/plugin-"; "") | "Plugin " + . end;
+    else (.source | sub("^[^/]+/plugin-"; "")) as $id
+    | {helloasso: "HelloAsso", legalnotices: "Legal Notices", oauth2: "OAuth2", objectslend: "ObjectsLend"}[$id]
+        // ($id[0:1] | ascii_upcase) + $id[1:] end;
+# What is known of one nightly, under its title.
+def details($desc; $repo; $now):
+    (if ($desc[.source] // "") != "" then "<p>\($desc[.source] | @html)</p>\n" else "" end)
+    + "<p class=\"meta\">Built <time datetime=\"\(.updated | @html)\">\(.updated | ago($now))</time> (\(.updated[0:10])) from <a href=\"https://github.com/\(.source | @html)/commit/\(.sha)\"><code>\(.sha[0:7])</code></a></p>
+<p class=\"get-it\"><a class=\"btn\" href=\"\(download | @html)\" aria-label=\"Download \(title | @html)\">Download</a> <span>\(.size | size)</span></p>
+<ul>
+" + (if .compare then "<li><a href=\"\(.compare | @html)\">Changes since last release</a></li>\n" else "" end)
+    + "<li><a href=\"\(.url | @html)\">Release on GitHub</a></li>
+</ul>
+<details><summary>Verify the download</summary><pre>gh attestation verify \(.asset | @html) --repo \($repo | @html)</pre></details>
+";
 
 ($described | map({(.source): .description}) | add // {}) as $desc
 | ($entries | sort_by(if .tag == "galette" then "" else .tag end)) as $sorted
@@ -70,68 +81,67 @@ def title: if .tag == "galette" then "Galette"
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
 <title>Galette nightly builds</title>
 <meta name=\"description\" content=\"Nightly builds of Galette and its plugins, from their develop branches.\">
-<link rel=\"icon\" href=\"https://galette.eu/download/theme/favicon.ico\">
+<meta name=\"theme-color\" content=\"#ffb619\">
+<link rel=\"icon\" type=\"image/png\" href=\"\($theme)/images/favicon.png\">
+<link rel=\"stylesheet\" href=\"\($theme)/css/style.css\">
+<link rel=\"stylesheet\" href=\"\($theme)/css/landing.css\">
 <style>
-@font-face { font-family: PtSans; src: url(fonts/ptsans-regular-webfont.woff2) format(\"woff2\"); font-weight: 400; }
-@font-face { font-family: PtSans; src: url(fonts/ptsans-bold-webfont.woff2) format(\"woff2\"); font-weight: 700; }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 0 1em 2em; background: #636b70 url(https://galette.eu/site/assets/images/bg.png) no-repeat; color: #606060; font: 14px/1.4 PtSans, Arial, sans-serif; }
-.logo-header { text-align: center; padding-top: 29px; position: relative; z-index: 1; }
-.logo-header a { display: inline-block; width: 208px; height: 100px; background: url(https://galette.eu/site/assets/images/galette.png) no-repeat; overflow: hidden; text-indent: -9999px; }
-main { max-width: 1024px; margin: -29px auto 0; padding: 28px; background: #fff; border-radius: 6px; }
-h1 { display: inline-block; margin: 0 0 .6em; font-size: 28px; line-height: 1.2; color: #606060; border-bottom: 1px solid #ffb619; }
-a { color: #007baa; }
-a:hover { color: #005677; }
-code { font-family: monospace, monospace; font-size: .875em; background: #e5e5e5; padding: .1em .2em; }
-.notice { margin: 0 0 1.5em; padding: .75em 1em; border-left: 4px solid rgba(0, 0, 0, 0.25); background: rgba(0, 0, 0, 0.04); }
-.notice p { margin: .2em 0; }
-.project { padding: 1.2em 0; border-top: 1px solid #e5e5e5; display: grid; grid-template-columns: 1fr auto; gap: .3em 2em; align-items: start; }
-.project h2 { margin: 0; font-size: 20px; color: #606060; }
-.project .desc { margin: 0; color: #8a8f93; }
-.meta { grid-column: 1; margin: .3em 0 0; display: grid; grid-template-columns: auto 1fr; gap: .1em 1em; }
-.meta dt { color: #8a8f93; }
-.meta dd { margin: 0; }
-.actions { grid-column: 2; grid-row: 1 / span 3; display: flex; flex-direction: column; align-items: flex-end; gap: .4em; }
-.button { display: inline-block; background: #007baa; color: #fff; text-decoration: none; padding: .45em 1.1em; border-radius: 4px; font-weight: 700; }
-.button:hover { background: #005677; color: #fff; }
-details { grid-column: 1 / -1; }
-details summary { cursor: pointer; color: #8a8f93; }
-details pre { margin: .4em 0 0; white-space: pre-wrap; word-break: break-all; background: rgba(0, 0, 0, 0.04); padding: .5em .8em; font-size: .9em; }
-footer { margin-top: 1em; padding-top: 1em; border-top: 1px solid #e5e5e5; color: #8a8f93; font-size: .9em; }
-@media (max-width: 640px) {
-  .project { grid-template-columns: 1fr; }
-  .actions { grid-column: 1; grid-row: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
-}
+/* Only what the theme has no use for elsewhere. */
+.landing .fact { display: flex; flex-direction: column; min-width: 0; scroll-margin-top: 18px; }
+.landing .fact:target { outline: 3px solid #ffb619; }
+.landing .in > h2 { margin-bottom: 12px; }
+.landing .meta { margin-top: 6px; font-size: 15px; }
+.landing .get-it { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 14px 0 12px; font-size: 15px; }
+.landing .fact .get-it { margin-top: auto; padding-top: 14px; }
+.landing .band .get-it .btn { background: #ffb619; color: #242424; }
+.landing .band .get-it .btn:hover { background: #ffc84d; }
+.landing #content ul { padding: 0; list-style: none; font-size: 15px; }
+.landing details { margin-top: 8px; font-size: 15px; }
+.landing summary { cursor: pointer; }
+.landing summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.landing details pre { margin: 8px 0 0; padding: 10px 12px; border: 0; border-radius: 6px; background: rgba(0, 0, 0, .35); color: #f3f2ef; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.landing .meta code { padding: 0; background: none; color: inherit; }
 </style>
 </head>
-<body>
-<div class=\"logo-header\"><a href=\"https://galette.eu\">Galette</a></div>
-<main>
-<h1>Nightly builds</h1>
-<div class=\"notice\">
-<p>The <code>develop</code> branches of Galette and of its plugins, built every night they change. <strong>Not meant for production use</strong>: they are for trying what comes next and reporting what breaks before it is released.</p>
-<p>Stable versions are on the <a href=\"https://galette.eu/download/\">download page</a>.</p>
+<body class=\"landing\">
+<header class=\"band yellow hero\">
+<div class=\"biscuit\"><img src=\"\($theme)/images/biscuit.svg\" alt=\"\" width=\"440\" height=\"433\"></div>
+<div class=\"in\">
+<div class=\"landing-bar\"><nav aria-label=\"Menu\"><ul>
+<li><a href=\"https://galette.eu\">Galette</a></li>
+<li><a href=\"https://galette.eu/site/plugins/\">Plugins</a></li>
+<li><a href=\"https://github.com/\($repo | @html)\">Source code</a></li>
+</ul></nav></div>
+<div class=\"pitch\">
+<p class=\"name\">Nightly builds</p>
+<h1>Try the next versions of Galette and of its plugins</h1>
+<div class=\"lead\">
+<p>Built from the <code>develop</code> branches, every night they change, to try what comes next and report what breaks before it is released. <strong>Not meant for production use.</strong></p>
 </div>
+<div class=\"go\"><a class=\"btn\" href=\"https://galette.eu/download/\">Get the stable version</a></div>
+</div>
+</div>
+</header>
+<main id=\"content\">
 "
-+ ($sorted | map(
-    . as $e
-    | "<section class=\"project\" id=\"\(.tag | @html)\">
++ ($sorted | map(select(.tag == "galette")
+    | "<section class=\"band black\" id=\"\(.tag | @html)\"><div class=\"in\">
 <h2>\(title | @html)</h2>
-" + (if ($desc[.source] // "") != "" then "<p class=\"desc\">\($desc[.source] | @html)</p>\n" else "" end)
-    + "<dl class=\"meta\">
-<dt>Built</dt><dd><time datetime=\"\(.updated | @html)\">\(.updated | ago($now))</time> (\(.updated[0:10]))</dd>
-<dt>Commit</dt><dd><a href=\"https://github.com/\(.source | @html)/commit/\(.sha)\"><code>\(.sha[0:7])</code></a> on <a href=\"https://github.com/\(.source | @html)/tree/develop\">\(.source | @html)</a></dd>
-<dt>Archive</dt><dd>\(.asset | @html), \(.size | size)</dd>
-</dl>
-<div class=\"actions\">
-<a class=\"button\" href=\"\(download | @html)\">Download</a>
-" + (if .compare then "<a href=\"\(.compare | @html)\">Changes since last release</a>\n" else "" end)
-    + "<a href=\"\(.url | @html)\">Release on GitHub</a>
-</div>
-<details><summary>Verify the download</summary><pre>gh attestation verify \(.asset | @html) --repo \($repo | @html)</pre></details>
-</section>
+\(details($desc; $repo; $now))</div></section>
 ") | join(""))
-+ "<footer>Page generated \($now[0:16] | sub("T"; " ")) UTC from the releases of <a href=\"https://github.com/\($repo | @html)\">\($repo | @html)</a>.</footer>
++ "<section class=\"band grey\"><div class=\"in\">
+<h2>Plugins</h2>
+<p>A nightly of a plugin may need the nightly of Galette.</p>
+<div class=\"facts\">
+"
++ ($sorted | map(select(.tag != "galette")
+    | "<section class=\"fact\" id=\"\(.tag | @html)\">
+<h3>\(title | @html)</h3>
+\(details($desc; $repo; $now))</section>
+") | join(""))
++ "</div>
+<footer class=\"site-footer\"><p>Page generated \($now[0:16] | sub("T"; " ")) UTC from the releases of <a href=\"https://github.com/\($repo | @html)\">\($repo | @html)</a>.</p></footer>
+</div></section>
 </main>
 <script>
 // Ages are written when the page is generated: keep them right between two runs.
