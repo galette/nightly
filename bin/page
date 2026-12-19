@@ -124,7 +124,6 @@ def details($desc; $repo; $now):
 <div class=\"landing-bar\"><nav aria-label=\"Menu\"><ul>
 <li><a href=\"https://galette.eu\">Galette</a></li>
 <li><a href=\"https://galette.eu/site/plugins/\">Plugins</a></li>
-<li><a href=\"https://github.com/\($repo | @html)\">Source code</a></li>
 </ul></nav></div>
 <div class=\"pitch\">
 <p class=\"name\">Nightly builds</p>
