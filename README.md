@@ -48,6 +48,9 @@ gh attestation verify galette-dev.tar.bz2 --repo galette/nightly
    prereleases created against `main`; their tags never move.
 4. `bin/page` writes the page listing them from the releases, and deploys it on GitHub
    Pages. It runs every night, built or not, so the ages it shows stay right.
+   The logo of a plugin is `images/plugins/<slug>.svg`, copied from
+   [galette/com](https://github.com/galette/com/tree/master/logo/plugins); a plugin without
+   one is listed by its name only.
 
 Run the workflow by hand with `force` to rebuild everything, whether it changed or not.
 
