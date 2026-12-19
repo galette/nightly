@@ -2,20 +2,28 @@
 #
 # Writes the page listing the nightlies: bin/page <directory>
 #
-# One static index.html, built from the releases of this repository: the
-# browser never calls the GitHub API. Downloads go through galette.eu, which
-# redirects here, so they are counted there as before.
+# One static index.html and its images, built from the releases of this
+# repository: the browser never calls the GitHub API. Downloads go through
+# galette.eu, which redirects here, so they are counted there as before.
 #
 # The look is the presentation layout of galette/theme-ghpages, loaded from its
 # site, on the same domain: the page follows the theme with nothing to copy. The
 # markup has to keep to the classes of its _includes/landing.html.
+#
+# The logos of the plugins come from logo/plugins in galette/com, and are named
+# after their repositories.
 
 set -euo pipefail
 
 out=${1:?usage: bin/page <directory>}
 repo=${GITHUB_REPOSITORY:-galette/nightly}
+images=$(dirname "$0")/../images/plugins
 
-mkdir -p "$out"
+mkdir -p "$out/images"
+cp -r "$images" "$out/images/"
+
+# The plugins with a logo: the others go without one.
+logos=$(cd "$images" && printf '%s\n' *.svg | jq -R 'rtrimstr(".svg")' | jq -s .)
 
 # One entry per release with an archive: what bin/publish wrote in its notes
 # is read back, so the page never disagrees with the release.
@@ -49,6 +57,7 @@ jq -rn \
     --argjson described "$described" \
     --arg repo "$repo" \
     --arg now "$now" \
+    --argjson logos "$logos" \
     --arg theme "https://galette.github.io/theme-ghpages/assets" '
 def size: if . >= 1048576 then "\((. / 104857.6 | floor) / 10) MiB" else "\((. / 102.4 | floor) / 10) KiB" end;
 def ago($now): (($now | fromdateiso8601) - (. | fromdateiso8601)) / 86400 | floor
@@ -56,8 +65,11 @@ def ago($now): (($now | fromdateiso8601) - (. | fromdateiso8601)) / 86400 | floo
 def download: if .tag == "galette"
     then "https://galette.eu/download/\(.asset)"
     else "https://galette.eu/download/plugins/\(.asset)" end;
+def id: .source | sub("^[^/]+/plugin-"; "");
+def logo($logos): id as $id
+    | if ($logos | index($id)) then "<img src=\"images/plugins/\($id | @uri).svg\" alt=\"\" width=\"64\" height=\"64\">" else "" end;
 def title: if .tag == "galette" then "Galette"
-    else (.source | sub("^[^/]+/plugin-"; "")) as $id
+    else id as $id
     | {helloasso: "HelloAsso", legalnotices: "Legal Notices", oauth2: "OAuth2", objectslend: "ObjectsLend"}[$id]
         // ($id[0:1] | ascii_upcase) + $id[1:] end;
 # What is known of one nightly, under its title.
@@ -87,7 +99,9 @@ def details($desc; $repo; $now):
 <link rel=\"stylesheet\" href=\"\($theme)/css/landing.css\">
 <style>
 /* Only what the theme has no use for elsewhere. */
-.landing .fact { display: flex; flex-direction: column; min-width: 0; scroll-margin-top: 18px; }
+.landing .fact { display: flex; flex-direction: column; min-width: 0; overflow: hidden; scroll-margin-top: 18px; }
+.landing .fact h3 { display: flex; align-items: center; gap: 14px; min-height: 84px; margin: -20px -22px 16px; padding: 10px 22px; background: #ffb619; color: #242424; }
+.landing .fact h3 img { flex: none; width: 64px; height: 64px; }
 .landing .fact:target { outline: 3px solid #ffb619; }
 .landing .in > h2 { margin-bottom: 12px; }
 .landing .meta { margin-top: 6px; font-size: 15px; }
@@ -136,7 +150,7 @@ def details($desc; $repo; $now):
 "
 + ($sorted | map(select(.tag != "galette")
     | "<section class=\"fact\" id=\"\(.tag | @html)\">
-<h3>\(title | @html)</h3>
+<h3>\(logo($logos))\(title | @html)</h3>
 \(details($desc; $repo; $now))</section>
 ") | join(""))
 + "</div>
