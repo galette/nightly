@@ -1,0 +1,21 @@
+name: Check drawings
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  icons:
+    runs-on: ubuntu-latest
+    name: Check drawings
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same version as in .galette-icons.json
+      - name: Compare drawings with galette/icons
+        uses: galette/icons@1.2.0
