@@ -1,0 +1,14 @@
+{
+    "version": "1.2.0",
+    "icons": {
+        "images/plugins/activities.svg": "plugins/activities",
+        "images/plugins/auto.svg": "plugins/auto",
+        "images/plugins/events.svg": "plugins/events",
+        "images/plugins/helloasso.svg": "plugins/helloasso",
+        "images/plugins/legalnotices.svg": "plugins/legalnotices",
+        "images/plugins/maps.svg": "plugins/maps",
+        "images/plugins/oauth2.svg": "plugins/oauth2",
+        "images/plugins/objectslend.svg": "plugins/objectslend",
+        "images/plugins/stripe.svg": "plugins/stripe"
+    }
+}

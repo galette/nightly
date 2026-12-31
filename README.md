@@ -50,7 +50,8 @@ gh attestation verify galette-dev.tar.bz2 --repo galette/nightly
    Pages. It runs every night, built or not, so the ages it shows stay right.
    The logo of a plugin is `images/plugins/<slug>.svg`, copied from
    [galette/icons](https://github.com/galette/icons/tree/main/plugins); a plugin without
-   one is listed by its name only.
+   one is listed by its name only. Logos are listed in `.galette-icons.json`, and copied
+   with `bin/galette-icons sync` of that repository.
 
 Run the workflow by hand with `force` to rebuild everything, whether it changed or not.
 
